@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mapa de Focos de Incêndio</title>
+
+    <!-- 1. CSS do Leaflet -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+     integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+     crossorigin=""/>
+
+    <!-- 2. CSS do Leaflet MarkerCluster (para agrupar pontos) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.Default.css" />
+
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            font-family: Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+        }
+        #controls {
+            padding: 10px;
+            background-color: #f4f4f4;
+            border-bottom: 1px solid #ccc;
+            text-align: center;
+        }
+        #controls label {
+            font-weight: bold;
+            margin-right: 10px;
+        }
+        #estado-select {
+            padding: 5px;
+            border-radius: 5px;
+            border: 1px solid #ccc;
+        }
+        #map-container {
+            flex-grow: 1; /* Ocupa o espaço restante */
+            display: flex;
+            flex-direction: column;
+        }
+        #map {
+            width: 100%;
+            height: 100%; /* Ocupa todo o container */
+            background-color: #f0f0f0; /* Cor de fundo caso o mapa não carregue */
+        }
+        #loading {
+            display: none; /* Escondido por padrão */
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(255, 255, 255, 0.8);
+            padding: 20px;
+            border-radius: 10px;
+            font-size: 1.2em;
+            z-index: 10000;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="controls">
+        <label for="estado-select">Selecione um Estado:</label>
+        <select id="estado-select">
+            <option value="">-- Todos os Estados --</option>
+            <!-- Django vai popular esta lista -->
+            {% for estado in estados %}
+                <option value="{{ estado }}">{{ estado }}</option>
+            {% endfor %}
+        </select>
+    </div>
+
+    <div id="map-container">
+        <div id="map"></div>
+        <div id="loading">Carregando focos...</div>
+    </div>
+
+
+    <!-- 3. JS do Leaflet -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+     crossorigin=""></script>
+
+    <!-- 4. JS do Leaflet MarkerCluster -->
+    <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
+
+    <script>
+        // --- 1. Configuração Inicial do Mapa ---
+
+        // Definir os limites (bounds) aproximados do Brasil
+        // Latitudes: ~5.27 (Norte) a -33.75 (Sul)
+        // Longitudes: ~-73.98 (Oeste) a -32.39 (Leste)
+        const brasilBounds = [
+            [5.27, -73.98], // Canto Noroeste
+            [-33.75, -32.39] // Canto Sudeste
+        ];
+
+        // Centraliza o mapa no Brasil e restringe a navegação
+        const map = L.map('map', {
+            maxBounds: brasilBounds,       // Trava a visualização dentro destes limites
+            maxBoundsViscosity: 0.9,    // Força da "trava" (0.9 é bem forte)
+        }).setView([-14.235, -51.925], 5);
+
+        // Define o zoom mínimo para não "sair" do Brasil visualmente
+        map.setMinZoom(5);
+
+        // Adiciona o "mapa base" (OpenStreetMap)
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }).addTo(map);
+
+        // URL para o GeoJSON dos estados do Brasil (créditos ao "data-brasil")
+        const brasilEstadosUrl = 'https://raw.githubusercontent.com/data-brasil/br-states/master/br-states.json';
+
+        // Variáveis globais para guardar as camadas
+        let geoJsonLayer = null;
+        let markerClusterGroup = L.markerClusterGroup(); // Camada para os clusters
+        map.addLayer(markerClusterGroup); // Adiciona o grupo de clusters ao mapa
+
+        // --- 2. Carregar Camada de Estados (GeoJSON) ---
+
+        fetch(brasilEstadosUrl)
+            .then(response => response.json())
+            .then(data => {
+                geoJsonLayer = L.geoJson(data, {
+                    style: function(feature) {
+                        return {
+                            color: "#000",
+                            weight: 1,
+                            fillColor: "#1a1a1a",
+                            fillOpacity: 0.1
+                        };
+                    },
+                    onEachFeature: function (feature, layer) {
+                        // Adiciona um popup simples com o nome do estado
+                        layer.bindPopup(feature.properties.ESTADO);
+                        
+                        // Adiciona um efeito de hover
+                        layer.on({
+                            mouseover: (e) => e.target.setStyle({ weight: 3, color: '#ff0000' }),
+                            mouseout: (e) => geoJsonLayer.resetStyle(e.target)
+                        });
+                    }
+                }).addTo(map);
+            })
+            .catch(error => console.error('Erro ao carregar GeoJSON dos estados:', error));
+
+
+        // --- 3. Elementos da UI ---
+        
+        const estadoSelect = document.getElementById('estado-select');
+        const loadingDiv = document.getElementById('loading');
+
+        // Adiciona o "ouvinte" de evento para o dropdown
+        estadoSelect.addEventListener('change', carregarFocosDoEstado);
+
+
+        // --- 4. Função para Carregar Focos (API) ---
+
+        function carregarFocosDoEstado() {
+            const estado = estadoSelect.value;
+
+            // Limpa os marcadores anteriores
+            markerClusterGroup.clearLayers();
+
+            /*
+            if (!estado) {
+                // REMOVEMOS ESTA VERIFICAÇÃO. 
+                // Agora, se 'estado' for "" (vazio), a API buscará todos.
+                return; 
+            }
+            */
+
+            // ATENÇÃO: Se "Todos os Estados" for selecionado (estado=""),
+            // a query pode ser GIGANTE e demorar muito ou travar o navegador.
+            
+            // Mostra o aviso de "Carregando"
+            loadingDiv.style.display = 'block';
+
+            // Chama a nossa API Django
+            fetch(`/api/focos/?estado=${estado}`)
+                .then(response => response.json())
+                .then(data => {
+                    const focos = data.focos;
+                    const markers = [];
+
+                    if (focos.length === 0) {
+                        // Não usamos alert()
+                        let msg = estado ? `Nenhum foco de incêndio encontrado para ${estado}.` : 'Nenhum foco de incêndio encontrado no Brasil.';
+                        console.warn(msg);
+                        loadingDiv.style.display = 'none';
+                        return;
+                    }
+
+                    // Loop para criar os marcadores
+                    for (let foco of focos) {
+                        const lat = foco.latitude;
+                        const lon = foco.longitude;
+                        
+                        const marker = L.marker([lat, lon]);
+                        
+                        // Adiciona um popup ao marcador
+                        marker.bindPopup(
+                            `<b>Município:</b> ${foco.municipio}<br>` +
+                            `<b>Data:</b> ${new Date(foco.data_hora).toLocaleString('pt-BR')}<br>` +
+                            `<b>Coord:</b> ${lat.toFixed(4)}, ${lon.toFixed(4)}`
+                        );
+                        
+                        markers.push(marker);
+                    }
+
+                    // Adiciona os marcadores ao grupo de CLUSTER
+                    // Isso é muito mais performático do que adicionar um por um ao mapa
+                    markerClusterGroup.addLayers(markers);
+
+                    // Foca o mapa
+                    if (estado === "") {
+                        // Se for "Todos os Estados", reseta o zoom para o Brasil
+                        map.setView([-14.235, -51.925], 5);
+                    } else {
+                        // Se for um estado específico, foca nos marcadores daquele estado
+                        map.fitBounds(markerClusterGroup.getBounds());
+                    }
+                    
+                    // Esconde o "Carregando"
+                    loadingDiv.style.display = 'none';
+                })
+                .catch(error => {
+                    console.error('Erro ao buscar focos de incêndio:', error);
+                    // alert('Erro ao carregar dados da API.'); // Evitar alert()
+                    console.warn('Erro ao carregar dados da API.');
+                    loadingDiv.style.display = 'none';
+                });
+        }
+
+    </script>
+</body>
+</html>
+
